@@ -304,6 +304,13 @@ const modals: Record<(typeof Modals)[keyof typeof Modals], ModalDefinition> = {
       })),
     ),
   },
+  [Modals.PnlShare]: {
+    component: lazyWithRetry(() =>
+      import("./PnlShare").then(({ PnlShare }) => ({
+        default: PnlShare,
+      })),
+    ),
+  },
 };
 
 type ModalDefinition = {

@@ -38,6 +38,7 @@ export const Modals = {
   PerpsAdjustLeverage: "perps-adjust-leverage",
   FeeTiers: "fee-tiers",
   DestinationWallet: "destination-wallet",
+  PnlShare: "pnl-share",
 };
 
 export type ModalRef = {
