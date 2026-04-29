@@ -225,9 +225,11 @@ def _extract_error_message(outcome: dict[str, Any]) -> str | None:
 
     Dango's broadcast outcome can carry an error in several places depending
     on which stage of the pipeline rejected the tx. We check, in order:
-    top-level ``error`` / ``err``, ``check_tx.error`` / ``check_tx.code``,
-    and ``result.err`` / non-zero ``code``. None of these are
-    type-system-guaranteed; the chain emits whichever subset is relevant.
+    top-level ``error`` / ``err``, ``check_tx.error``, ``check_tx.result.Err``
+    (the contract-revert path used on mainnet), ``check_tx.code``, top-level
+    ``code``, and finally top-level ``result.Err`` / ``result.err``. None of
+    these are type-system-guaranteed; the chain emits whichever subset is
+    relevant.
     """
 
     # Top-level error string: matches the `_helpers.FakeInfo.broadcast_tx_sync`
@@ -244,6 +246,15 @@ def _extract_error_message(outcome: dict[str, Any]) -> str | None:
     if isinstance(check_tx, dict):
         if isinstance(check_tx.get("error"), str):
             return cast("str", check_tx["error"])
+        # Mainnet shape: `check_tx.result.Err` carries the contract-revert
+        # message when the tx fails inside the WASM handler (e.g.
+        # `authenticate` rejecting an unregistered signer key). Without
+        # this branch the error is silently dropped and the caller sees a
+        # synthesized `{"status": "ok", ..., "oid": 0}` envelope despite
+        # the broadcast having failed.
+        ct_result_err = _result_err_message(check_tx.get("result"))
+        if ct_result_err is not None:
+            return ct_result_err
         code = check_tx.get("code")
         if isinstance(code, int) and code != 0:
             return f"check_tx failed with code {code}"
@@ -255,13 +266,32 @@ def _extract_error_message(outcome: dict[str, Any]) -> str | None:
 
     # `result.err` is the GenericResult variant Dango emits when the tx
     # was simulated successfully but the on-chain handler reverted.
-    result = outcome.get("result")
-    if isinstance(result, dict):
-        if isinstance(result.get("err"), str):
-            return cast("str", result["err"])
-        if isinstance(result.get("Err"), str):
-            return cast("str", result["Err"])
+    result_err = _result_err_message(outcome.get("result"))
+    if result_err is not None:
+        return result_err
 
+    return None
+
+
+def _result_err_message(result: Any) -> str | None:
+    """Extract an error string from a Rust ``Result``-shaped dict, or None.
+
+    The error tag is either lowercase ``err`` (Dango ``GenericResult``) or
+    the canonical serde external tag ``Err`` (uppercase). The payload is
+    either a plain string (older shape) or a dict carrying an ``error``
+    field — e.g. ``{"Err": {"error": "contract returned error! ..."}}``,
+    which is what mainnet emits when a WASM contract handler reverts.
+    Accepting all four combinations keeps the call sites flat.
+    """
+
+    if not isinstance(result, dict):
+        return None
+    for key in ("err", "Err"):
+        value = result.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, dict) and isinstance(value.get("error"), str):
+            return cast("str", value["error"])
     return None
 
 

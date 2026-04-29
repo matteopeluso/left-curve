@@ -351,6 +351,98 @@ class TestExtractErrorMessage:
         outcome = {"code": 0, "result": {"Err": "rejected"}}
         assert _extract_error_message(outcome) == "rejected"
 
+    def test_check_tx_result_Err_dict(self) -> None:
+        """`check_tx.result.Err` as a dict carrying `.error` is recognized.
+
+        This is the shape mainnet emits when a WASM contract handler
+        reverts (e.g. ``authenticate`` rejecting an unregistered signer
+        key). Without this branch the error is dropped and the caller
+        sees a fake `{"status": "ok", ..., "oid": 0}` envelope despite
+        the broadcast having failed.
+        """
+
+        outcome = {
+            "tx_hash": "B4063B36B512129DA41A25BAE822F49D6D5DD77BBCE6DE0E0B8A50ADD2FD9754",
+            "check_tx": {
+                "gas_limit": 774262,
+                "gas_used": 2914,
+                "result": {
+                    "Err": {
+                        "error": (
+                            "contract returned error! address: 0x...,"
+                            " method: authenticate, msg: user does not have a key"
+                        )
+                    }
+                },
+            },
+        }
+        msg = _extract_error_message(outcome)
+        assert msg is not None
+        assert "does not have a key" in msg
+
+    def test_check_tx_result_err_dict_lowercase(self) -> None:
+        """`check_tx.result.err` (lowercase) as a dict is also recognized."""
+
+        outcome = {
+            "check_tx": {
+                "result": {"err": {"error": "panic in handler"}},
+            },
+        }
+        assert _extract_error_message(outcome) == "panic in handler"
+
+    def test_result_Err_dict(self) -> None:
+        """Top-level `result.Err` as a dict carrying `.error` is recognized."""
+
+        outcome = {"code": 0, "result": {"Err": {"error": "out of gas"}}}
+        assert _extract_error_message(outcome) == "out of gas"
+
+    def test_check_tx_result_Err_takes_precedence_over_code(self) -> None:
+        """When `check_tx` carries both an Err payload and a non-zero code,
+        the contract-revert message wins because it is more specific.
+        """
+
+        outcome = {
+            "check_tx": {
+                "code": 17,
+                "result": {"Err": {"error": "specific contract message"}},
+            },
+        }
+        assert _extract_error_message(outcome) == "specific contract message"
+
+    def test_resting_envelope_surfaces_check_tx_result_err(self) -> None:
+        """End-to-end: an outcome with `check_tx.result.Err` must produce
+        an HL error envelope, not a fake `resting` success entry.
+        """
+
+        outcome = {
+            "tx_hash": "X",
+            "check_tx": {
+                "result": {"Err": {"error": "user does not have a key with hash ..."}},
+            },
+        }
+        env = _native_outcome_to_resting_envelope(
+            outcome, response_type="order", expected_count=1
+        )
+        # On error, hl_status_envelope sets status=err and surfaces the
+        # message in `response`; critically, no fake `resting` entry is
+        # synthesized.
+        assert env.get("status") == "err"
+        assert "does not have a key" in str(env.get("response", ""))
+
+    def test_cancel_envelope_surfaces_check_tx_result_err(self) -> None:
+        """Cancel path: same shape must surface the chain error."""
+
+        outcome = {
+            "check_tx": {
+                "result": {"Err": {"error": "order not found"}},
+            },
+        }
+        env = _native_outcome_to_cancel_envelope(
+            outcome, response_type="cancel", expected_count=1
+        )
+        assert env.get("status") == "err"
+        assert "order not found" in str(env)
+
 
 class TestNativeOutcomeToRestingEnvelope:
     def test_success_emits_resting_per_order(self) -> None:
